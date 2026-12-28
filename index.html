@@ -71,7 +71,7 @@ body{max-width:1000px;margin:auto}
 <body>
 
 <h1>♫ Lyrics Live</h1>
-<small>Prototype 0.1</small>
+<small>Prototype 0.2</small>
 
 <input id="search" value="Junior H Y LLORO"
 placeholder="Search artist and song">
@@ -114,8 +114,8 @@ Timing adjustment: 0s
 </p>
 
 <small>
-Manual synchronization prototype.
-Start your music separately.
+Shazam automatic song search enabled.
+Manual playback synchronization.
 For parked use.
 </small>
 
@@ -239,9 +239,18 @@ if(position>=Number(el('seek').max))position=0;
 playing=true;
 last=performance.now();
 }
+
 function pause(){playing=false}
-function restart(){position=0;active=-2;update()}
-function adjust(n){offset+=n;update()}
+
+function restart(){
+position=0;
+update();
+}
+
+function adjust(n){
+offset+=n;
+update();
+}
 
 el('seek').oninput=function(){
 position=Number(this.value);
@@ -259,6 +268,18 @@ pause();
 }
 update();
 },100);
+
+// Automatic song search from Shazam
+window.addEventListener('DOMContentLoaded',()=>{
+const params=new URLSearchParams(window.location.search);
+const query=params.get('q');
+
+if(query&&query.trim()){
+el('search').value=query.trim();
+el('status').textContent='Song recognized. Loading lyrics...';
+findLyrics();
+}
+});
 </script>
 
 </body>
