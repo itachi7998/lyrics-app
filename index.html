@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyrics Live</title>
+<style>
+*{box-sizing:border-box}
+body{
+background:#101014;
+color:white;
+font-family:-apple-system,BlinkMacSystemFont,sans-serif;
+margin:0;padding:20px;
+}
+h1{color:#a78bfa;margin-bottom:5px}
+small{color:#999}
+input,button,select{
+font-size:16px;
+padding:14px;
+border-radius:12px;
+border:0;
+margin:5px 0;
+}
+input,select{
+background:#24242d;
+color:white;
+width:100%;
+}
+button{
+background:#8b5cf6;
+color:white;
+font-weight:bold;
+cursor:pointer;
+}
+.controls{
+display:flex;
+flex-wrap:wrap;
+gap:8px;
+justify-content:center;
+}
+#lyrics{
+height:300px;
+overflow:auto;
+background:#19191f;
+border-radius:20px;
+padding:20px;
+margin:20px 0;
+scroll-behavior:smooth;
+}
+.line{
+color:#777;
+font-size:22px;
+font-weight:bold;
+padding:12px 0;
+transition:color .3s;
+}
+.active{
+color:white;
+font-size:28px;
+}
+#song{font-size:24px;font-weight:bold}
+#artist,#status{color:#aaa}
+#time{text-align:center;margin:10px}
+#seek{padding:0;accent-color:#8b5cf6}
+@media(orientation:landscape){
+body{max-width:1000px;margin:auto}
+#lyrics{height:240px}
+}
+</style>
+</head>
+<body>
+
+<h1>♫ Lyrics Live</h1>
+<small>Prototype 0.1</small>
+
+<input id="search" value="Junior H Y LLORO"
+placeholder="Search artist and song">
+
+<button id="searchButton" onclick="findLyrics()">
+Search Lyrics
+</button>
+
+<p id="status">Search for your favorite song.</p>
+
+<select id="results" hidden
+onchange="loadSong(this.value)">
+</select>
+
+<h2 id="song">No song selected</h2>
+<p id="artist"></p>
+
+<div id="lyrics">
+Search for a song to begin.
+</div>
+
+<input id="seek" type="range"
+min="0" max="300" step="0.1" value="0">
+
+<div id="time">0:00</div>
+
+<div class="controls">
+<button onclick="play()">▶ Play</button>
+<button onclick="pause()">Ⅱ Pause</button>
+<button onclick="restart()">↺ Restart</button>
+</div>
+
+<div class="controls">
+<button onclick="adjust(-0.5)">− 0.5s</button>
+<button onclick="adjust(0.5)">+ 0.5s</button>
+</div>
+
+<p id="offset" style="text-align:center">
+Timing adjustment: 0s
+</p>
+
+<small>
+Manual synchronization prototype.
+Start your music separately.
+For parked use.
+</small>
+
+<script>
+let songs=[],lines=[],position=0;
+let offset=0,playing=false,last=0;
+let active=-1;
+
+const el=id=>document.getElementById(id);
+
+async function findLyrics(){
+const query=el('search').value.trim();
+if(!query)return;
+el('status').textContent='Searching lyrics...';
+el('searchButton').disabled=true;
+try{
+const response=await fetch(
+'https://lrclib.net/api/search?q='+
+encodeURIComponent(query)
+);
+if(!response.ok)throw new Error();
+songs=await response.json();
+songs.sort((a,b)=>
+Number(!!b.syncedLyrics)-Number(!!a.syncedLyrics)
+);
+el('results').replaceChildren();
+if(!songs.length){
+el('results').hidden=true;
+el('status').textContent='No lyrics found. Try another search.';
+return;
+}
+songs.forEach((s,i)=>{
+const option=document.createElement('option');
+option.value=i;
+option.textContent=s.trackName+' — '+s.artistName+
+(s.syncedLyrics?' ✓ Synced':' (Plain)');
+el('results').appendChild(option);
+});
+el('results').hidden=false;
+el('status').textContent=songs.length+' results found';
+loadSong(0);
+}catch(e){
+el('status').textContent='Connection failed. Please try again.';
+}finally{
+el('searchButton').disabled=false;
+}
+}
+
+function loadSong(index){
+const s=songs[index];
+if(!s)return;
+pause();
+position=0;
+offset=0;
+active=-1;
+lines=[];
+el('song').textContent=s.trackName;
+el('artist').textContent=s.artistName;
+el('seek').max=s.duration||300;
+el('lyrics').replaceChildren();
+
+if(s.syncedLyrics){
+s.syncedLyrics.split('\n').forEach(row=>{
+const match=row.match(
+/\[(\d+):(\d+(?:\.\d+)?)\](.*)/
+);
+if(match){
+lines.push({
+time:Number(match[1])*60+Number(match[2]),
+text:match[3].trim()
+});
+}
+});
+lines.sort((a,b)=>a.time-b.time);
+lines.forEach(line=>{
+const div=document.createElement('div');
+div.className='line';
+div.textContent=line.text||'♪';
+el('lyrics').appendChild(div);
+});
+}else{
+el('lyrics').textContent=
+s.plainLyrics||'Lyrics unavailable';
+el('status').textContent=
+'Plain lyrics only. No timestamps available.';
+}
+update();
+}
+
+function update(){
+el('seek').value=position;
+const minutes=Math.floor(position/60);
+const seconds=Math.floor(position%60);
+el('time').textContent=minutes+':'+
+String(seconds).padStart(2,'0');
+el('offset').textContent=
+'Timing adjustment: '+offset.toFixed(1)+'s';
+
+let current=-1;
+for(let i=0;i<lines.length;i++){
+if(lines[i].time<=position+offset)current=i;
+else break;
+}
+if(current!==active){
+const nodes=el('lyrics').children;
+if(nodes[active])nodes[active].classList.remove('active');
+active=current;
+if(nodes[active]){
+nodes[active].classList.add('active');
+el('lyrics').scrollTop=
+nodes[active].offsetTop-
+el('lyrics').offsetTop-
+el('lyrics').clientHeight/3;
+}
+}
+}
+
+function play(){
+if(!songs.length||playing)return;
+if(position>=Number(el('seek').max))position=0;
+playing=true;
+last=performance.now();
+}
+function pause(){playing=false}
+function restart(){position=0;active=-2;update()}
+function adjust(n){offset+=n;update()}
+
+el('seek').oninput=function(){
+position=Number(this.value);
+update();
+};
+
+setInterval(()=>{
+if(!playing)return;
+const now=performance.now();
+position+=(now-last)/1000;
+last=now;
+if(position>=Number(el('seek').max)){
+position=Number(el('seek').max);
+pause();
+}
+update();
+},100);
+</script>
+
+</body>
+</html>
