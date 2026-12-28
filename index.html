@@ -66,6 +66,8 @@ font-weight:bold;
 }
 #time{text-align:center;margin:10px}
 #seek{padding:0;accent-color:#8b5cf6}
+.secondary{background:#34343e}
+[hidden]{display:none!important}
 @media(orientation:landscape){
 body{max-width:1000px;margin:auto}
 #lyrics{height:240px}
@@ -75,7 +77,7 @@ body{max-width:1000px;margin:auto}
 <body>
 
 <h1>♫ Lyrics Live</h1>
-<small>Prototype 0.3 — Auto Sync</small>
+<small>Prototype 0.3.1 — Smart Sync</small>
 
 <input id="search"
 placeholder="Search artist and song">
@@ -89,6 +91,10 @@ Search Lyrics
 
 <select id="results" hidden
 onchange="loadSong(this.value)">
+</select>
+
+<select id="matches" hidden
+onchange="chooseMatch(this.value)">
 </select>
 
 <h2 id="song">No song selected</h2>
@@ -120,8 +126,24 @@ min="0" max="300" step="0.1" value="0">
 Timing adjustment: 0s
 </p>
 
+<div class="controls">
+<button class="secondary"
+onclick="saveCalibration()">
+Save Calibration
+</button>
+
+<button class="secondary"
+onclick="resetCalibration()">
+Reset Calibration
+</button>
+</div>
+
+<p id="calibration"
+style="text-align:center;color:#a78bfa">
+</p>
+
 <small>
-Experimental Shazam Auto Sync.
+Smart Shazam synchronization.
 YouTube Music compatible through Shortcuts.
 For parked use.
 </small>
@@ -135,6 +157,22 @@ let snippet='';
 let requestedTitle='';
 let requestedArtist='';
 let recognizedAt=0;
+let matchOptions=[];
+let autoSynced=false;
+
+const DEFAULT_DELAY=7;
+
+let calibration=DEFAULT_DELAY;
+
+try{
+const saved=localStorage.getItem(
+'lyricsLiveCalibration'
+);
+if(saved!==null &&
+Number.isFinite(Number(saved))){
+calibration=Number(saved);
+}
+}catch(e){}
 
 const el=id=>document.getElementById(id);
 
@@ -143,7 +181,83 @@ return String(text||'')
 .normalize('NFD')
 .replace(/[\u0300-\u036f]/g,'')
 .toLowerCase()
-.replace(/[^a-z0-9]/g,'');
+.replace(/[^\p{L}\p{N}]/gu,'');
+}
+
+function formatTime(n){
+n=Math.max(0,Math.floor(n));
+return Math.floor(n/60)+':'+
+String(n%60).padStart(2,'0');
+}
+
+function showCalibration(){
+el('calibration').textContent=
+'Auto Sync calibration: '+
+calibration.toFixed(1)+'s';
+}
+
+function saveCalibration(){
+
+if(!autoSynced){
+el('calibration').textContent=
+'Auto Sync a song before saving calibration.';
+return;
+}
+
+calibration+=offset;
+offset=0;
+
+try{
+localStorage.setItem(
+'lyricsLiveCalibration',
+String(calibration)
+);
+}catch(e){
+el('calibration').textContent=
+'Calibration could not be saved.';
+update();
+return;
+}
+
+position=Math.max(0,Math.min(
+Number(el('seek').max),
+position+calibration-appliedCalibration
+));
+
+appliedCalibration=calibration;
+
+showCalibration();
+update();
+
+}
+
+let appliedCalibration=0;
+
+function resetCalibration(){
+
+const previous=appliedCalibration;
+
+calibration=DEFAULT_DELAY;
+offset=0;
+
+try{
+localStorage.setItem(
+'lyricsLiveCalibration',
+String(calibration)
+);
+}catch(e){}
+
+if(autoSynced){
+position=Math.max(0,Math.min(
+Number(el('seek').max),
+position+calibration-previous
+));
+appliedCalibration=calibration;
+}
+
+showCalibration();
+update();
+
 }
 
 function manualSearch(){
@@ -166,6 +280,7 @@ el('status').textContent='Searching lyrics...';
 el('syncStatus').textContent='';
 el('searchButton').disabled=true;
 el('results').hidden=true;
+el('matches').hidden=true;
 
 try{
 
@@ -179,6 +294,7 @@ if(!response.ok)throw new Error();
 songs=await response.json();
 
 function score(s){
+
 let points=0;
 
 if(s.syncedLyrics)points+=20;
@@ -192,6 +308,7 @@ normalize(s.artistName)===normalize(requestedArtist))
 points+=60;
 
 return points;
+
 }
 
 songs.sort((a,b)=>score(b)-score(a));
@@ -199,23 +316,34 @@ songs.sort((a,b)=>score(b)-score(a));
 el('results').replaceChildren();
 
 if(!songs.length){
+
 lines=[];
 position=0;
 active=-1;
+autoSynced=false;
+
 el('song').textContent='No song selected';
 el('artist').textContent='';
 el('lyrics').textContent='Lyrics unavailable.';
 el('status').textContent='No lyrics found.';
+
 update();
 return;
+
 }
 
 songs.forEach((s,i)=>{
+
 const option=document.createElement('option');
+
 option.value=i;
-option.textContent=s.trackName+' — '+s.artistName+
+
+option.textContent=
+s.trackName+' — '+s.artistName+
 (s.syncedLyrics?' ✓ Synced':' (Plain)');
+
 el('results').appendChild(option);
+
 });
 
 el('results').hidden=false;
@@ -232,6 +360,7 @@ el('status').textContent=
 el('searchButton').disabled=false;
 
 }
+
 }
 
 function loadSong(index){
@@ -246,7 +375,10 @@ position=0;
 offset=0;
 active=-1;
 lines=[];
+autoSynced=false;
+appliedCalibration=0;
 
+el('matches').hidden=true;
 el('song').textContent=s.trackName;
 el('artist').textContent=s.artistName;
 el('seek').max=s.duration||300;
@@ -309,40 +441,59 @@ function autoSync(){
 const target=normalize(snippet);
 
 if(target.length<12){
+
 el('syncStatus').textContent=
 'Snippet too short. Use manual sync.';
+
 return;
+
 }
 
-let matches=[];
+let candidates=[];
 
 for(let i=0;i<lines.length;i++){
 
 let combined='';
+let bestScore=0;
 
-for(let j=i;j<Math.min(i+6,lines.length);j++){
+for(let j=i;j<Math.min(i+10,lines.length);j++){
 
 combined+=normalize(lines[j].text);
 
 if(combined.length<12)continue;
 
-if(target.startsWith(combined) ||
-combined.startsWith(target)){
+let common=0;
 
-matches.push({
+while(
+common<target.length &&
+common<combined.length &&
+target[common]===combined[common]
+){
+common++;
+}
+
+const coverage=common/target.length;
+
+if(common>=12 && coverage>=0.65){
+bestScore=Math.max(bestScore,common);
+}
+
+}
+
+if(bestScore>0){
+
+candidates.push({
 index:i,
-score:Math.min(target.length,combined.length)
+score:bestScore
 });
 
 }
 
 }
 
-}
+candidates.sort((a,b)=>b.score-a.score);
 
-matches.sort((a,b)=>b.score-a.score);
-
-if(!matches.length){
+if(!candidates.length){
 
 el('syncStatus').textContent=
 'Auto Sync unavailable. Use manual controls.';
@@ -351,36 +502,101 @@ return;
 
 }
 
-const best=matches[0];
+const best=candidates[0];
 
-const ambiguous=matches.some(m=>
-m.index!==best.index &&
-m.score>=best.score*0.9 &&
-Math.abs(lines[m.index].time-lines[best.index].time)>8
+matchOptions=candidates.filter(m=>
+m.score>=best.score*0.9
 );
 
-if(ambiguous){
+matchOptions=matchOptions.filter((m,i,a)=>
+!a.slice(0,i).some(previous=>
+Math.abs(
+lines[previous.index].time-
+lines[m.index].time
+)<2
+)
+);
+
+if(matchOptions.length>1){
+
+pause();
 
 el('syncStatus').textContent=
-'Repeated lyrics detected. Use manual sync.';
+'Multiple matches. Choose the closest song time.';
+
+const select=el('matches');
+
+select.replaceChildren();
+
+const placeholder=document.createElement('option');
+
+placeholder.value='';
+placeholder.textContent='Choose playback position';
+placeholder.disabled=true;
+placeholder.selected=true;
+
+select.appendChild(placeholder);
+
+matchOptions.forEach((m,i)=>{
+
+const option=document.createElement('option');
+
+option.value=i;
+
+option.textContent=
+formatTime(lines[m.index].time+calibration)+
+' — '+lines[m.index].text;
+
+select.appendChild(option);
+
+});
+
+select.hidden=false;
 
 return;
 
 }
 
+startMatched(best.index);
+
+}
+
+function chooseMatch(value){
+
+if(value==='')return;
+
+const match=matchOptions[Number(value)];
+
+if(!match)return;
+
+el('matches').hidden=true;
+
+startMatched(match.index);
+
+}
+
+function startMatched(index){
+
 const elapsed=recognizedAt?
 (performance.now()-recognizedAt)/1000:0;
 
-position=Math.min(
+appliedCalibration=calibration;
+offset=0;
+
+position=Math.max(0,Math.min(
 Number(el('seek').max),
-lines[best.index].time+elapsed
-);
+lines[index].time+
+elapsed+
+calibration
+));
+
+autoSynced=true;
 
 el('syncStatus').textContent=
-'✓ Auto Sync — estimated match';
+'✓ Smart Sync — '+calibration.toFixed(1)+
+'s calibration';
 
 update();
-
 play();
 
 }
@@ -389,11 +605,7 @@ function update(){
 
 el('seek').value=position;
 
-const minutes=Math.floor(position/60);
-const seconds=Math.floor(position%60);
-
-el('time').textContent=minutes+':'+
-String(seconds).padStart(2,'0');
+el('time').textContent=formatTime(position);
 
 el('offset').textContent=
 'Timing adjustment: '+offset.toFixed(1)+'s';
@@ -450,20 +662,28 @@ playing=false;
 }
 
 function restart(){
+
 position=0;
+offset=0;
+autoSynced=false;
 last=performance.now();
+
 update();
+
 }
 
 function adjust(n){
+
 offset+=n;
 update();
+
 }
 
 el('seek').oninput=function(){
 
 position=Number(this.value);
 last=performance.now();
+
 update();
 
 };
@@ -492,6 +712,8 @@ update();
 
 window.addEventListener('DOMContentLoaded',()=>{
 
+showCalibration();
+
 const params=new URLSearchParams(
 window.location.search
 );
@@ -514,7 +736,7 @@ el('search').value=
 requestedTitle+' '+requestedArtist;
 
 el('status').textContent=
-'Song recognized. Attempting Auto Sync...';
+'Song recognized. Attempting Smart Sync...';
 
 }else{
 
