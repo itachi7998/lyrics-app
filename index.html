@@ -60,6 +60,10 @@ font-size:28px;
 }
 #song{font-size:24px;font-weight:bold}
 #artist,#status{color:#aaa}
+#syncStatus{
+color:#a78bfa;
+font-weight:bold;
+}
 #time{text-align:center;margin:10px}
 #seek{padding:0;accent-color:#8b5cf6}
 @media(orientation:landscape){
@@ -71,16 +75,17 @@ body{max-width:1000px;margin:auto}
 <body>
 
 <h1>♫ Lyrics Live</h1>
-<small>Prototype 0.2</small>
+<small>Prototype 0.3 — Auto Sync</small>
 
-<input id="search" value="Junior H Y LLORO"
+<input id="search"
 placeholder="Search artist and song">
 
-<button id="searchButton" onclick="findLyrics()">
+<button id="searchButton" onclick="manualSearch()">
 Search Lyrics
 </button>
 
 <p id="status">Search for your favorite song.</p>
+<p id="syncStatus"></p>
 
 <select id="results" hidden
 onchange="loadSong(this.value)">
@@ -105,8 +110,10 @@ min="0" max="300" step="0.1" value="0">
 </div>
 
 <div class="controls">
+<button onclick="adjust(-5)">− 5s</button>
 <button onclick="adjust(-0.5)">− 0.5s</button>
 <button onclick="adjust(0.5)">+ 0.5s</button>
+<button onclick="adjust(5)">+ 5s</button>
 </div>
 
 <p id="offset" style="text-align:center">
@@ -114,39 +121,95 @@ Timing adjustment: 0s
 </p>
 
 <small>
-Shazam automatic song search enabled.
-Manual playback synchronization.
+Experimental Shazam Auto Sync.
+YouTube Music compatible through Shortcuts.
 For parked use.
 </small>
 
 <script>
+
 let songs=[],lines=[],position=0;
 let offset=0,playing=false,last=0;
 let active=-1;
+let snippet='';
+let requestedTitle='';
+let requestedArtist='';
+let recognizedAt=0;
 
 const el=id=>document.getElementById(id);
 
+function normalize(text){
+return String(text||'')
+.normalize('NFD')
+.replace(/[\u0300-\u036f]/g,'')
+.toLowerCase()
+.replace(/[^a-z0-9]/g,'');
+}
+
+function manualSearch(){
+snippet='';
+requestedTitle='';
+requestedArtist='';
+recognizedAt=0;
+findLyrics();
+}
+
 async function findLyrics(){
+
 const query=el('search').value.trim();
+
 if(!query)return;
+
+pause();
+
 el('status').textContent='Searching lyrics...';
+el('syncStatus').textContent='';
 el('searchButton').disabled=true;
+el('results').hidden=true;
+
 try{
+
 const response=await fetch(
 'https://lrclib.net/api/search?q='+
 encodeURIComponent(query)
 );
+
 if(!response.ok)throw new Error();
+
 songs=await response.json();
-songs.sort((a,b)=>
-Number(!!b.syncedLyrics)-Number(!!a.syncedLyrics)
-);
+
+function score(s){
+let points=0;
+
+if(s.syncedLyrics)points+=20;
+
+if(requestedTitle &&
+normalize(s.trackName)===normalize(requestedTitle))
+points+=100;
+
+if(requestedArtist &&
+normalize(s.artistName)===normalize(requestedArtist))
+points+=60;
+
+return points;
+}
+
+songs.sort((a,b)=>score(b)-score(a));
+
 el('results').replaceChildren();
+
 if(!songs.length){
-el('results').hidden=true;
-el('status').textContent='No lyrics found. Try another search.';
+lines=[];
+position=0;
+active=-1;
+el('song').textContent='No song selected';
+el('artist').textContent='';
+el('lyrics').textContent='Lyrics unavailable.';
+el('status').textContent='No lyrics found.';
+update();
 return;
 }
+
 songs.forEach((s,i)=>{
 const option=document.createElement('option');
 option.value=i;
@@ -154,96 +217,241 @@ option.textContent=s.trackName+' — '+s.artistName+
 (s.syncedLyrics?' ✓ Synced':' (Plain)');
 el('results').appendChild(option);
 });
+
 el('results').hidden=false;
-el('status').textContent=songs.length+' results found';
+
 loadSong(0);
+
 }catch(e){
-el('status').textContent='Connection failed. Please try again.';
+
+el('status').textContent=
+'Connection failed. Please try again.';
+
 }finally{
+
 el('searchButton').disabled=false;
+
 }
 }
 
 function loadSong(index){
+
 const s=songs[index];
+
 if(!s)return;
+
 pause();
+
 position=0;
 offset=0;
 active=-1;
 lines=[];
+
 el('song').textContent=s.trackName;
 el('artist').textContent=s.artistName;
 el('seek').max=s.duration||300;
 el('lyrics').replaceChildren();
+el('syncStatus').textContent='';
+el('status').textContent=songs.length+' results found';
 
 if(s.syncedLyrics){
+
 s.syncedLyrics.split('\n').forEach(row=>{
+
 const match=row.match(
 /\[(\d+):(\d+(?:\.\d+)?)\](.*)/
 );
+
 if(match){
+
 lines.push({
 time:Number(match[1])*60+Number(match[2]),
 text:match[3].trim()
 });
+
 }
+
 });
+
 lines.sort((a,b)=>a.time-b.time);
+
 lines.forEach(line=>{
+
 const div=document.createElement('div');
+
 div.className='line';
 div.textContent=line.text||'♪';
+
 el('lyrics').appendChild(div);
+
 });
+
 }else{
+
 el('lyrics').textContent=
 s.plainLyrics||'Lyrics unavailable';
+
 el('status').textContent=
 'Plain lyrics only. No timestamps available.';
+
 }
+
 update();
+
+if(snippet&&lines.length){
+autoSync();
+}
+
+}
+
+function autoSync(){
+
+const target=normalize(snippet);
+
+if(target.length<12){
+el('syncStatus').textContent=
+'Snippet too short. Use manual sync.';
+return;
+}
+
+let matches=[];
+
+for(let i=0;i<lines.length;i++){
+
+let combined='';
+
+for(let j=i;j<Math.min(i+6,lines.length);j++){
+
+combined+=normalize(lines[j].text);
+
+if(combined.length<12)continue;
+
+if(target.startsWith(combined) ||
+combined.startsWith(target)){
+
+matches.push({
+index:i,
+score:Math.min(target.length,combined.length)
+});
+
+}
+
+}
+
+}
+
+matches.sort((a,b)=>b.score-a.score);
+
+if(!matches.length){
+
+el('syncStatus').textContent=
+'Auto Sync unavailable. Use manual controls.';
+
+return;
+
+}
+
+const best=matches[0];
+
+const ambiguous=matches.some(m=>
+m.index!==best.index &&
+m.score>=best.score*0.9 &&
+Math.abs(lines[m.index].time-lines[best.index].time)>8
+);
+
+if(ambiguous){
+
+el('syncStatus').textContent=
+'Repeated lyrics detected. Use manual sync.';
+
+return;
+
+}
+
+const elapsed=recognizedAt?
+(performance.now()-recognizedAt)/1000:0;
+
+position=Math.min(
+Number(el('seek').max),
+lines[best.index].time+elapsed
+);
+
+el('syncStatus').textContent=
+'✓ Auto Sync — estimated match';
+
+update();
+
+play();
+
 }
 
 function update(){
+
 el('seek').value=position;
+
 const minutes=Math.floor(position/60);
 const seconds=Math.floor(position%60);
+
 el('time').textContent=minutes+':'+
 String(seconds).padStart(2,'0');
+
 el('offset').textContent=
 'Timing adjustment: '+offset.toFixed(1)+'s';
 
 let current=-1;
+
 for(let i=0;i<lines.length;i++){
-if(lines[i].time<=position+offset)current=i;
+
+if(lines[i].time<=position+offset)
+current=i;
+
 else break;
+
 }
+
 if(current!==active){
+
 const nodes=el('lyrics').children;
-if(nodes[active])nodes[active].classList.remove('active');
+
+if(nodes[active])
+nodes[active].classList.remove('active');
+
 active=current;
+
 if(nodes[active]){
+
 nodes[active].classList.add('active');
+
 el('lyrics').scrollTop=
 nodes[active].offsetTop-
 el('lyrics').offsetTop-
 el('lyrics').clientHeight/3;
+
 }
+
 }
+
 }
 
 function play(){
-if(!songs.length||playing)return;
-if(position>=Number(el('seek').max))position=0;
+
+if(!lines.length||playing)return;
+
+if(position>=Number(el('seek').max))
+position=0;
+
 playing=true;
 last=performance.now();
+
 }
 
-function pause(){playing=false}
+function pause(){
+playing=false;
+}
 
 function restart(){
 position=0;
+last=performance.now();
 update();
 }
 
@@ -253,33 +461,71 @@ update();
 }
 
 el('seek').oninput=function(){
+
 position=Number(this.value);
+last=performance.now();
 update();
+
 };
 
 setInterval(()=>{
+
 if(!playing)return;
+
 const now=performance.now();
+
 position+=(now-last)/1000;
+
 last=now;
+
 if(position>=Number(el('seek').max)){
+
 position=Number(el('seek').max);
+
 pause();
+
 }
+
 update();
+
 },100);
 
-// Automatic song search from Shazam
 window.addEventListener('DOMContentLoaded',()=>{
-const params=new URLSearchParams(window.location.search);
+
+const params=new URLSearchParams(
+window.location.search
+);
+
 const query=params.get('q');
 
-if(query&&query.trim()){
+if(!query||!query.trim())return;
+
+const parts=query.split('|');
+
+if(parts.length>=3){
+
+requestedTitle=parts[0].trim();
+requestedArtist=parts[1].trim();
+snippet=parts.slice(2).join('|').trim();
+
+recognizedAt=performance.now();
+
+el('search').value=
+requestedTitle+' '+requestedArtist;
+
+el('status').textContent=
+'Song recognized. Attempting Auto Sync...';
+
+}else{
+
 el('search').value=query.trim();
-el('status').textContent='Song recognized. Loading lyrics...';
-findLyrics();
+
 }
+
+findLyrics();
+
 });
+
 </script>
 
 </body>
